@@ -3289,6 +3289,76 @@ async function refreshRankingFromCloud() {
     return rows;
   };
 })();
+(function forceSupabaseLeaderboardUI() {
+  const URL_BASE = (window.SUPABASE_CONFIG?.url || '').replace(/\/$/, '');
+  const API_KEY = window.SUPABASE_CONFIG?.publishableKey || window.SUPABASE_CONFIG?.anonKey || '';
+
+  async function pullLeaderboard() {
+    if (typeof fetchCloudLeaderboard === 'function') {
+      const rows = await fetchCloudLeaderboard();
+      if (Array.isArray(rows) && rows.length) return rows;
+    }
+    if (!URL_BASE || !API_KEY) return null;
+    const res = await fetch(`${URL_BASE}/rest/v1/otwp_leaderboard?select=*&order=total_xp.desc`, {
+      headers: { apikey: API_KEY, Authorization: `Bearer ${API_KEY}` }
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return Array.isArray(data) ? data : null;
+  }
+
+  function paintRanking(rows) {
+    if (!Array.isArray(rows) || !rows.length) return;
+    const screen = document.getElementById('screen-ranking');
+    const tbody = screen ? screen.querySelector('tbody') : document.querySelector('tbody');
+    if (!tbody) return;
+
+    const mode = document.getElementById('rankingMode')?.value || 'xp';
+    const sorted = [...rows].sort((a, b) => {
+      if (mode === 'exam') {
+        const pA = a.best_exam_total ? Number(a.best_exam_score || 0) / Number(a.best_exam_total) : 0;
+        const pB = b.best_exam_total ? Number(b.best_exam_score || 0) / Number(b.best_exam_total) : 0;
+        return pB - pA;
+      }
+      return Number(b.total_xp || 0) - Number(a.total_xp || 0);
+    });
+
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    tbody.innerHTML = sorted.map((r, i) => {
+      const name = esc(r.display_name || r.player_id || 'Gracz');
+      const lvl = Number(r.level || 1);
+      const xp = Number(r.total_xp || 0);
+      const exam = r.best_exam_total ? `${Number(r.best_exam_score || 0)}/${Number(r.best_exam_total)}` : 'brak';
+      return `<tr><td>${i + 1}</td><td>${name}</td><td>Lvl ${lvl}</td><td>${xp} XP · ${exam}</td></tr>`;
+    }).join('');
+
+    const title = screen?.querySelector('h1, h2');
+    if (title) title.textContent = 'Ranking na żywo (Supabase)';
+  }
+
+  async function syncAndPaint() {
+    try {
+      if (typeof syncCurrentProfileToCloud === 'function') await syncCurrentProfileToCloud();
+      const rows = await pullLeaderboard();
+      if (rows) {
+        window.cloudLeaderboardCache = rows;
+        paintRanking(rows);
+      }
+    } catch (_) {}
+  }
+
+  document.getElementById('btnRanking')?.addEventListener('click', () => {
+    setTimeout(syncAndPaint, 150);
+  });
+
+  const screen = document.getElementById('screen-ranking');
+  if (screen && typeof MutationObserver !== 'undefined') {
+    new MutationObserver(() => {
+      if (!screen.classList.contains('hidden')) syncAndPaint();
+    }).observe(screen, { attributes: true, attributeFilter: ['class'] });
+  }
+})();
 </script>
 </body>
 </html>

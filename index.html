@@ -3202,6 +3202,93 @@ async function refreshRankingFromCloud() {
     }
   } catch (_) {}
 }
+(function enableLiveLeaderboardOverride() {
+  const SUPABASE_URL_FALLBACK = window.SUPABASE_CONFIG?.url || '';
+  const SUPABASE_KEY_FALLBACK = window.SUPABASE_CONFIG?.publishableKey || window.SUPABASE_CONFIG?.anonKey || '';
+
+  async function fetchRowsDirect() {
+    if (typeof fetchCloudLeaderboard === 'function') {
+      const rows = await fetchCloudLeaderboard();
+      if (Array.isArray(rows) && rows.length) return rows;
+    }
+    if (!SUPABASE_URL_FALLBACK || !SUPABASE_KEY_FALLBACK) return null;
+    const res = await fetch(
+      `${SUPABASE_URL_FALLBACK.replace(/\/$/, '')}/rest/v1/otwp_leaderboard?select=*&order=total_xp.desc`,
+      {
+        headers: {
+          apikey: SUPABASE_KEY_FALLBACK,
+          Authorization: `Bearer ${SUPABASE_KEY_FALLBACK}`
+        }
+      }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    return Array.isArray(data) ? data : null;
+  }
+
+  function renderCloudRowsIntoRanking(rows) {
+    const screen = document.getElementById('screen-ranking') || document.querySelector('[id*="ranking"]');
+    if (!screen || !Array.isArray(rows) || !rows.length) return false;
+
+    const heading = screen.querySelector('h1, h2, .ranking-title');
+    if (heading && /lokaln/i.test(heading.textContent)) {
+      heading.textContent = heading.textContent.replace(/lokaln\w*/i, 'na żywo');
+    }
+
+    const tbody = screen.querySelector('tbody');
+    if (!tbody) return false;
+
+    const modeSelect = document.getElementById('rankingMode');
+    const mode = modeSelect ? modeSelect.value : 'xp';
+
+    const sorted = [...rows].sort((a, b) => {
+      if (mode === 'exam') {
+        const pctA = a.best_exam_total ? Number(a.best_exam_score || 0) / Number(a.best_exam_total) : 0;
+        const pctB = b.best_exam_total ? Number(b.best_exam_score || 0) / Number(b.best_exam_total) : 0;
+        return pctB - pctA;
+      }
+      return Number(b.total_xp || 0) - Number(a.total_xp || 0);
+    });
+
+    tbody.innerHTML = sorted.map((r, i) => {
+      const name = String(r.display_name || r.player_id || 'Gracz').replace(/</g, '&lt;');
+      const lvl = Number(r.level || 1);
+      const xp = Number(r.total_xp || 0);
+      const examText = r.best_exam_total
+        ? `${Number(r.best_exam_score || 0)}/${Number(r.best_exam_total)}`
+        : 'brak';
+      return `<tr><td>${i + 1}</td><td>${name}</td><td>Lvl ${lvl}</td><td>${xp} XP · ${examText}</td></tr>`;
+    }).join('');
+
+    return true;
+  }
+
+  const origRenderRanking = window.renderRanking;
+  window.renderRanking = async function patchedRenderRanking(...args) {
+    if (typeof origRenderRanking === 'function') {
+      origRenderRanking.apply(this, args);
+    }
+    try {
+      if (typeof syncCurrentProfileToCloud === 'function') {
+        await syncCurrentProfileToCloud();
+      }
+      const rows = await fetchRowsDirect();
+      if (Array.isArray(rows) && rows.length) {
+        window.cloudLeaderboardCache = rows;
+        renderCloudRowsIntoRanking(rows);
+      }
+    } catch (_) {}
+  };
+
+  window.refreshRankingFromCloud = async function patchedRefresh() {
+    const rows = await fetchRowsDirect();
+    if (Array.isArray(rows) && rows.length) {
+      window.cloudLeaderboardCache = rows;
+      renderCloudRowsIntoRanking(rows);
+    }
+    return rows;
+  };
+})();
 </script>
 </body>
 </html>

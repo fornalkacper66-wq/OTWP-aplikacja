@@ -3190,6 +3190,18 @@ async function refreshRankingFromCloud() {
     }
   } catch (_) {}
 }
+window.cloudLeaderboardCache = window.cloudLeaderboardCache || null;
+
+async function refreshRankingFromCloud() {
+  if (typeof fetchCloudLeaderboard !== 'function') return;
+  try {
+    const rows = await fetchCloudLeaderboard();
+    if (Array.isArray(rows) && rows.length > 0) {
+      window.cloudLeaderboardCache = rows;
+      if (typeof renderRanking === 'function') renderRanking();
+    }
+  } catch (_) {}
+}
 </script>
 </body>
 </html>

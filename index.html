@@ -2075,6 +2075,7 @@ $('whoLabel').onclick = () => {
 };
 
 function trackStudyAnswer(questionId, correct, pickedIndex) {
+  if (typeof syncCurrentProfileToCloud === 'function') syncCurrentProfileToCloud();
   if (!currentProfile) return;
   ensureStats(currentProfile);
   currentProfile.stats.totalAnswers++;
@@ -2683,7 +2684,7 @@ function selectStudyAnswer(picked, q, box) {
   $('btnStudyNext').disabled = false;
 }
 
-$('btnRanking').onclick = () => { renderRanking(); show('screen-ranking'); };
+$('btnRanking').onclick = async () => { if (typeof syncCurrentProfileToCloud === 'function') await syncCurrentProfileToCloud(); renderRanking(); show('screen-ranking'); if (typeof refreshRankingFromCloud === 'function') refreshRankingFromCloud(); };
 $('btnRankingBack').onclick = () => show('screen-menu');
 
 function renderRanking() {
@@ -3107,6 +3108,88 @@ function applyTheme(theme) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 })();
+const SUPABASE_CONFIG = {
+  url: 'https://uhihahzwnhkpdrsfihgx.supabase.co',
+  anonKey: 'sb_publishable_wCSZh_BENVY0T6CEEAYENA_NHWKu1yP',
+  table: 'otwp_leaderboard'
+};
+
+function isSupabaseConfigured() {
+  return SUPABASE_CONFIG.url.startsWith('https://') &&
+    !SUPABASE_CONFIG.url.includes('WKLEJ_TUTAJ') &&
+    SUPABASE_CONFIG.anonKey.length > 15 &&
+    !SUPABASE_CONFIG.anonKey.includes('WKLEJ_TUTAJ');
+}
+
+async function syncCurrentProfileToCloud() {
+  if (!isSupabaseConfigured() || typeof currentProfile === 'undefined' || !currentProfile) return;
+  if (typeof ensureStats === 'function') ensureStats(currentProfile);
+  const s = currentProfile.stats || {};
+  const myExams = (typeof db !== 'undefined' && Array.isArray(db.results))
+    ? db.results.filter(r => r.profileId === currentProfile.id)
+    : [];
+  const best = myExams.reduce((acc, r) => {
+    const pct = r.total ? r.score / r.total : 0;
+    const accPct = acc && acc.total ? acc.score / acc.total : -1;
+    return pct > accPct ? r : acc;
+  }, null);
+
+  const displayName = (typeof getProfileDisplayName === 'function')
+    ? getProfileDisplayName(currentProfile)
+    : (currentProfile.name || 'Kadet');
+
+  const payload = {
+    player_id: String(currentProfile.id),
+    display_name: String(displayName).slice(0, 32),
+    level: s.level || 1,
+    total_xp: s.totalXp || 0,
+    best_exam_score: best ? best.score : 0,
+    best_exam_total: best ? best.total : 30,
+    correct_answers: s.correctAnswers || 0,
+    total_answers: s.totalAnswers || 0,
+    updated_at: new Date().toISOString()
+  };
+
+  try {
+    await fetch(`${SUPABASE_CONFIG.url}/rest/v1/${SUPABASE_CONFIG.table}?on_conflict=player_id`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'apikey': SUPABASE_CONFIG.anonKey,
+        'Authorization': `Bearer ${SUPABASE_CONFIG.anonKey}`,
+        'Prefer': 'resolution=merge-duplicates,return=minimal'
+      },
+      body: JSON.stringify(payload)
+    });
+  } catch (_) {}
+}
+
+async function fetchCloudLeaderboard() {
+  if (!isSupabaseConfigured()) return null;
+  const res = await fetch(
+    `${SUPABASE_CONFIG.url}/rest/v1/${SUPABASE_CONFIG.table}?select=*&order=total_xp.desc&limit=100`,
+    {
+      headers: {
+        'apikey': SUPABASE_CONFIG.anonKey,
+        'Authorization': `Bearer ${SUPABASE_CONFIG.anonKey}`
+      }
+    }
+  );
+  if (!res.ok) throw new Error('Błąd pobierania rankingu');
+  return await res.json();
+}
+let cloudLeaderboardCache = null;
+
+async function refreshRankingFromCloud() {
+  if (typeof fetchCloudLeaderboard !== 'function') return;
+  try {
+    const rows = await fetchCloudLeaderboard();
+    if (Array.isArray(rows)) {
+      cloudLeaderboardCache = rows;
+      if (typeof renderRanking === 'function') renderRanking();
+    }
+  } catch (_) {}
+}
 </script>
 </body>
 </html>

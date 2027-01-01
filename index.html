@@ -1819,6 +1819,229 @@ setInterval(() => {
   if (currentProfile) { renderMenu(); showScreen('screen-menu'); }
   else { renderOldProfiles(); showScreen(db.profiles.length ? 'screen-login' : 'screen-register'); }
 })();
+function renderRanking() {
+  const box = $('rankingTable');
+  if (!box) return;
+  const mode = ($('rankingMode') && $('rankingMode').value) || 'xp';
+  const bestByProfile = {};
+  (db.results || []).forEach(r => {
+    const percent = r.total ? r.score / r.total : 0;
+    const prev = bestByProfile[r.profileId];
+    if (!prev || percent > prev.percent) bestByProfile[r.profileId] = { ...r, percent };
+  });
+
+  const entries = (db.profiles || []).map(p => {
+    ensureStats(p);
+    const s = p.stats || {};
+    const best = bestByProfile[p.id] || null;
+    const acc = s.totalAnswers ? (s.correctAnswers / s.totalAnswers) : 0;
+    return {
+      profile: p,
+      totalXp: s.totalXp || 0,
+      level: s.level || 1,
+      bestExamPct: best ? best.percent : -1,
+      bestExamText: best ? `${best.score}/${best.total} (${Math.round(best.percent * 100)}%)` : 'brak',
+      accPct: acc,
+      accText: `${Math.round(acc * 100)}% (${s.correctAnswers || 0}/${s.totalAnswers || 0})`
+    };
+  });
+
+  if (!entries.length) {
+    box.innerHTML = '<p class="muted">Brak kont w rankingu.</p>';
+    return;
+  }
+
+  entries.sort((a, b) => {
+    if (mode === 'exam') return (b.bestExamPct - a.bestExamPct) || (b.totalXp - a.totalXp);
+    if (mode === 'accuracy') return (b.accPct - a.accPct) || (b.totalXp - a.totalXp);
+    return (b.totalXp - a.totalXp) || (b.bestExamPct - a.bestExamPct);
+  });
+
+  const metricHeader = mode === 'exam' ? 'Najlepszy egzamin' : (mode === 'accuracy' ? 'Skuteczność' : 'XP / Egzamin');
+  const tbody = entries.map((e, i) => {
+    const p = e.profile;
+    const isMe = currentProfile && p.id === currentProfile.id;
+    const nick = escapeHtml(getProfileDisplayName(p));
+    const pRank = getPspRank(e.level);
+    const metricVal = mode === 'exam'
+      ? e.bestExamText
+      : (mode === 'accuracy' ? e.accText : `<b>${e.totalXp.toLocaleString('pl-PL')} XP</b> · ${e.bestExamText}`);
+    return `<tr>
+      <td>${i + 1}</td>
+      <td>${nick} ${isMe ? '<span class="badge">Ty</span>' : ''}</td>
+      <td><div class="rank-row" style="margin-bottom:0;gap:6px">${renderPspEpauletteHtml(e.level, 'sm')}<span class="badge" title="${pRank.corps}">Lvl ${e.level} · ${pRank.short}</span></div></td>
+      <td>${metricVal}</td>
+    </tr>`;
+  }).join('');
+
+  box.innerHTML = `<table>
+    <thead><tr><th>#</th><th>Użytkownik</th><th>Stopień</th><th>${metricHeader}</th></tr></thead>
+    <tbody>${tbody}</tbody>
+  </table>`;
+}
+
+if ($('rankingMode')) $('rankingMode').onchange = renderRanking;
+
+const SUPABASE_CONFIG = {
+  url: 'https://uhihahzwnhkpdrsfihgx.supabase.co',
+  anonKey: 'sb_publishable_wCSZh_BENVY0T6CEEAYENA_NHWKu1yP',
+  table: 'otwp_leaderboard'
+};
+window.SUPABASE_CONFIG = SUPABASE_CONFIG;
+let cloudLeaderboardCache = null;
+
+function isSupabaseConfigured() {
+  return SUPABASE_CONFIG.url.startsWith('https://') &&
+    !SUPABASE_CONFIG.url.includes('WKLEJ_TUTAJ') &&
+    SUPABASE_CONFIG.anonKey.length > 15 &&
+    !SUPABASE_CONFIG.anonKey.includes('WKLEJ_TUTAJ');
+}
+
+async function syncCurrentProfileToCloud() {
+  if (!isSupabaseConfigured() || typeof currentProfile === 'undefined' || !currentProfile) return;
+  if (typeof ensureStats === 'function') ensureStats(currentProfile);
+  const s = currentProfile.stats || {};
+  const myExams = (typeof db !== 'undefined' && Array.isArray(db.results))
+    ? db.results.filter(r => r.profileId === currentProfile.id)
+    : [];
+  const best = myExams.reduce((acc, r) => {
+    const pct = r.total ? r.score / r.total : 0;
+    const accPct = acc && acc.total ? acc.score / acc.total : -1;
+    return pct > accPct ? r : acc;
+  }, null);
+
+  const displayName = (typeof getProfileDisplayName === 'function')
+    ? getProfileDisplayName(currentProfile)
+    : (currentProfile.name || 'Kadet');
+
+  const payload = {
+    player_id: String(currentProfile.id),
+    display_name: String(displayName).slice(0, 32),
+    level: s.level || 1,
+    total_xp: s.totalXp || 0,
+    best_exam_score: best ? best.score : 0,
+    best_exam_total: best ? best.total : 30,
+    correct_answers: s.correctAnswers || 0,
+    total_answers: s.totalAnswers || 0,
+    updated_at: new Date().toISOString()
+  };
+
+  try {
+    await fetch(`${SUPABASE_CONFIG.url}/rest/v1/${SUPABASE_CONFIG.table}?on_conflict=player_id`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'apikey': SUPABASE_CONFIG.anonKey,
+        'Authorization': `Bearer ${SUPABASE_CONFIG.anonKey}`,
+        'Prefer': 'resolution=merge-duplicates,return=minimal'
+      },
+      body: JSON.stringify(payload)
+    });
+  } catch (_) {}
+}
+
+async function fetchCloudLeaderboard() {
+  if (!isSupabaseConfigured()) return null;
+  const res = await fetch(
+    `${SUPABASE_CONFIG.url}/rest/v1/${SUPABASE_CONFIG.table}?select=*&order=total_xp.desc&limit=100`,
+    {
+      headers: {
+        'apikey': SUPABASE_CONFIG.anonKey,
+        'Authorization': `Bearer ${SUPABASE_CONFIG.anonKey}`
+      }
+    }
+  );
+  if (!res.ok) throw new Error('Błąd pobierania rankingu');
+  return await res.json();
+}
+
+async function refreshRankingFromCloud() {
+  if (typeof fetchCloudLeaderboard !== 'function') return;
+  try {
+    const rows = await fetchCloudLeaderboard();
+    if (Array.isArray(rows) && rows.length > 0) {
+      cloudLeaderboardCache = rows;
+      window.cloudLeaderboardCache = rows;
+      if (typeof renderRanking === 'function') renderRanking();
+    }
+  } catch (e) {
+    console.warn('refreshRankingFromCloud:', e);
+  }
+}
+
+(function forceSupabaseLeaderboardUI() {
+  const URL_BASE = (window.SUPABASE_CONFIG?.url || '').replace(/\/$/, '');
+  const API_KEY = window.SUPABASE_CONFIG?.publishableKey || window.SUPABASE_CONFIG?.anonKey || '';
+
+  async function pullLeaderboard() {
+    if (typeof fetchCloudLeaderboard === 'function') {
+      const rows = await fetchCloudLeaderboard();
+      if (Array.isArray(rows) && rows.length) return rows;
+    }
+    if (!URL_BASE || !API_KEY) return null;
+    const res = await fetch(`${URL_BASE}/rest/v1/otwp_leaderboard?select=*&order=total_xp.desc`, {
+      headers: { apikey: API_KEY, Authorization: `Bearer ${API_KEY}` }
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return Array.isArray(data) ? data : null;
+  }
+
+  function paintRanking(rows) {
+    if (!Array.isArray(rows) || !rows.length) return;
+    const screen = document.getElementById('screen-ranking');
+    const tbody = screen ? screen.querySelector('tbody') : document.querySelector('tbody');
+    if (!tbody) return;
+
+    const mode = document.getElementById('rankingMode')?.value || 'xp';
+    const sorted = [...rows].sort((a, b) => {
+      if (mode === 'exam') {
+        const pA = a.best_exam_total ? Number(a.best_exam_score || 0) / Number(a.best_exam_total) : 0;
+        const pB = b.best_exam_total ? Number(b.best_exam_score || 0) / Number(b.best_exam_total) : 0;
+        return pB - pA;
+      }
+      return Number(b.total_xp || 0) - Number(a.total_xp || 0);
+    });
+
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    tbody.innerHTML = sorted.map((r, i) => {
+      const name = esc(r.display_name || r.player_id || 'Gracz');
+      const lvl = Number(r.level || 1);
+      const xp = Number(r.total_xp || 0);
+      const exam = r.best_exam_total ? `${Number(r.best_exam_score || 0)}/${Number(r.best_exam_total)}` : 'brak';
+      return `<tr><td>${i + 1}</td><td>${name}</td><td>Lvl ${lvl}</td><td>${xp} XP · ${exam}</td></tr>`;
+    }).join('');
+
+    const title = screen?.querySelector('h1, h2');
+    if (title) title.textContent = 'Ranking na żywo (Supabase)';
+  }
+
+  async function syncAndPaint() {
+    try {
+      if (typeof syncCurrentProfileToCloud === 'function') await syncCurrentProfileToCloud();
+      const rows = await pullLeaderboard();
+      if (rows) {
+        window.cloudLeaderboardCache = rows;
+        cloudLeaderboardCache = rows;
+        paintRanking(rows);
+      }
+    } catch (e) {
+      console.warn('syncAndPaint:', e);
+    }
+  }
+
+  document.getElementById('btnRanking')?.addEventListener('click', () => {
+    setTimeout(syncAndPaint, 150);
+  });
+
+  const screen = document.getElementById('screen-ranking');
+  if (screen && typeof MutationObserver !== 'undefined') {
+    new MutationObserver(() => {
+      if (!screen.classList.contains('hidden')) syncAndPaint();
+    }).observe(screen, { attributes: true, attributeFilter: ['class'] });
+  }
+})();
 </script>
 </body>
 </html>
